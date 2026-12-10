@@ -21,6 +21,9 @@ services:
       start_period: 5s
     networks:
       - data
+      # O Docker não publica portas de containers só em redes internas; esta rede
+      # existe para o host (iniciar-dev.bat, psql) acessar 127.0.0.1:POSTGRES_HOST_PORT.
+      - host_access
 
   backend:
     build:
@@ -99,3 +102,4 @@ networks:
   edge:
   data:
     internal: true
+  host_access:

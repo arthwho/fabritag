@@ -18,6 +18,7 @@
 		InfoCircleSolid,
 		PlusOutline
 	} from '$lib/uicomponents.js';
+	import { colunasRedimensionaveis } from '$lib/tabelaRedimensionavel.js';
 	import InfoCard from '$lib/components/InfoCard.svelte';
 	import TableActions from '$lib/components/TableActions.svelte';
 	import RowActionsMenu from '$lib/components/RowActionsMenu.svelte';
@@ -482,10 +483,11 @@
 		</div>
 
 		<TableSearch
+			{@attach colunasRedimensionaveis()}
 			placeholder="Buscar por ID, cliente, nome, SKU ou unidade..."
 			hoverable={true}
 			bind:inputValue={searchProdutos}
-			divClass="overflow-hidden rounded-xl bg-white dark:bg-gray-800 shadow-none border border-gray-300 dark:border-gray-300"
+			divClass="overflow-x-auto rounded-xl bg-white dark:bg-gray-800 shadow-none border border-gray-300 dark:border-gray-300"
 			innerDivClass="flex flex-col md:flex-row md:flex-wrap items-start justify-between p-4 gap-4"
 			searchClass="w-full md:w-1/2"
 		>
@@ -549,10 +551,11 @@
 		/>
 	{:else}
 		<TableSearch
+			{@attach colunasRedimensionaveis()}
 			placeholder="Buscar por EPC tag, produto, status ou quantidade..."
 			hoverable={true}
 			bind:inputValue={searchLotes}
-			divClass="overflow-hidden rounded-xl bg-white dark:bg-gray-800 shadow-none border border-gray-300 dark:border-gray-300"
+			divClass="overflow-x-auto rounded-xl bg-white dark:bg-gray-800 shadow-none border border-gray-300 dark:border-gray-300"
 			innerDivClass="flex flex-col md:flex-row md:flex-wrap items-start justify-between p-4 gap-4"
 			searchClass="w-full md:w-1/2"
 		>

@@ -165,7 +165,7 @@ def fetch_previsoes(limit=50, offset=0, busca=None, status=None):
             JOIN PRODUTO_TIPO pt ON pt.id = atual.produto_tipo_id
             WHERE {filtro_sql}
             ORDER BY (atual.status = '{STATUS_REPOR}') DESC, atual.pedido_sugerido DESC,
-                     atual.demanda_prevista DESC, pt.nome
+                     atual.demanda_prevista DESC, pt.nome, pt.id
             LIMIT %s OFFSET %s
             """,
             (*filtro_params, limit, offset),

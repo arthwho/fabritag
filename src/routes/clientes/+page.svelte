@@ -15,6 +15,7 @@
 		TableSearch,
 		UserAddSolid
 	} from '$lib/uicomponents.js';
+	import { colunasRedimensionaveis } from '$lib/tabelaRedimensionavel.js';
 	import type { SubmitFunction } from '@sveltejs/kit';
 	import InfoCard from '$lib/components/InfoCard.svelte';
 	import RowActionsMenu from '$lib/components/RowActionsMenu.svelte';
@@ -245,10 +246,11 @@
 	</div>
 
 	<TableSearch
+		{@attach colunasRedimensionaveis()}
 		placeholder="Buscar por ID, nome/razão social ou CPF/CNPJ..."
 		hoverable={true}
 		bind:inputValue={searchClientes}
-		divClass="overflow-hidden rounded-xl bg-white dark:bg-gray-800 shadow-none border border-gray-300 dark:border-gray-300"
+		divClass="overflow-x-auto rounded-xl bg-white dark:bg-gray-800 shadow-none border border-gray-300 dark:border-gray-300"
 		innerDivClass="flex flex-col md:flex-row md:flex-wrap items-start justify-between p-4 gap-4"
 		searchClass="w-full md:w-1/2"
 	>

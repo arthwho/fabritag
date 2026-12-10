@@ -12,6 +12,7 @@
 		PlusOutline,
 		ChevronRightOutline
 	} from '$lib/uicomponents.js';
+	import { colunasRedimensionaveis } from '$lib/tabelaRedimensionavel.js';
 	import TableActions from '$lib/components/TableActions.svelte';
 	import RowActionsMenu from '$lib/components/RowActionsMenu.svelte';
 
@@ -51,10 +52,11 @@
 </div>
 
 <TableSearch
+	{@attach colunasRedimensionaveis()}
 	placeholder="Buscar por ID, modelo, câmara ou dispositivo..."
 	hoverable={true}
 	bind:inputValue={searchTerm}
-	divClass="overflow-hidden rounded-xl bg-white dark:bg-gray-800 shadow-none border border-gray-300 dark:border-gray-300"
+	divClass="overflow-x-auto rounded-xl bg-white dark:bg-gray-800 shadow-none border border-gray-300 dark:border-gray-300"
 	innerDivClass="flex flex-col md:flex-row md:flex-wrap items-start justify-between p-4 gap-4"
 	searchClass="w-full md:w-1/2"
 >

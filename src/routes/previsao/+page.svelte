@@ -13,6 +13,7 @@
 		TableBodyRow,
 		TableBodyCell
 	} from '$lib/uicomponents.js';
+	import { colunasRedimensionaveis } from '$lib/tabelaRedimensionavel.js';
 	import InfoCard from '$lib/components/InfoCard.svelte';
 	import PaginationFooter from '$lib/components/PaginationFooter.svelte';
 	import {
@@ -75,18 +76,15 @@
 		new Date(iso).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
 </script>
 
-<div class="flex w-full flex-col">
+<div class="flex w-full flex-col p-8">
 	{#if data.error}
 		<Alert color="red" class="mt-6">{data.error}</Alert>
 	{:else if !execucao}
 		<Alert class="mt-6">
-			Nenhuma previsão importada. Execute <code>docs/ml/05_importar_previsao.py</code> para gerar a
-			primeira.
+			Nenhuma previsão importada. Execute <code>docs/ml/05_importar_previsao.py</code> para gerar a primeira.
 		</Alert>
 	{:else}
-		<div
-			class="mt-[var(--size-6)] flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-gray-600"
-		>
+		<div class="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-gray-600">
 			<span>
 				Semana prevista: <strong class="text-gray-900">{formatSemanaPrevista(execucao)}</strong>
 			</span>
@@ -125,17 +123,18 @@
 		</div>
 
 		<Alert color="yellow" class="mb-[var(--size-6)]">
-			O saldo usado no status vem dos lotes ativos no banco. Com a base histórica adaptada
-			(Online Retail II), as reposições são sintéticas e o saldo reflete só as devoluções, por isso
-			a maioria dos produtos aparece como "Repor". Com leituras RFID reais, o mesmo cálculo passa a
+			O saldo usado no status vem dos lotes ativos no banco. Com a base histórica adaptada (Online
+			Retail II), as reposições são sintéticas e o saldo reflete só as devoluções, por isso a
+			maioria dos produtos aparece como "Repor". Com leituras RFID reais, o mesmo cálculo passa a
 			usar o estoque físico.
 		</Alert>
 
 		<TableSearch
+			{@attach colunasRedimensionaveis()}
 			placeholder="Buscar produto..."
 			hoverable={true}
 			bind:inputValue={busca}
-			divClass="overflow-hidden rounded-xl bg-white dark:bg-gray-800 shadow-none border border-gray-300 dark:border-gray-300"
+			divClass="overflow-x-auto rounded-xl bg-white dark:bg-gray-800 shadow-none border border-gray-300 dark:border-gray-300"
 			innerDivClass="flex flex-col md:flex-row items-center justify-between p-4 gap-4"
 			searchClass="w-full md:w-1/2"
 		>
@@ -166,9 +165,12 @@
 				{#each itens as item (item.produto_id)}
 					<TableBodyRow>
 						<TableBodyCell>{item.produto}</TableBodyCell>
-						<TableBodyCell class="text-right">{formatUnidades(item.demanda_prevista)}</TableBodyCell>
+						<TableBodyCell class="text-right">{formatUnidades(item.demanda_prevista)}</TableBodyCell
+						>
 						<TableBodyCell class="text-right">{formatUnidades(item.saldo)}</TableBodyCell>
-						<TableBodyCell class="text-right">{formatUnidades(item.estoque_seguranca)}</TableBodyCell>
+						<TableBodyCell class="text-right"
+							>{formatUnidades(item.estoque_seguranca)}</TableBodyCell
+						>
 						<TableBodyCell class="text-right">{formatUnidades(item.ponto_reposicao)}</TableBodyCell>
 						<TableBodyCell class="text-right">{formatUnidades(item.nivel_alvo)}</TableBodyCell>
 						<TableBodyCell class="text-right font-semibold">

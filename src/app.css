@@ -172,3 +172,36 @@
 		color: #6b7280;
 	}
 }
+
+/* Colunas redimensionáveis: ver src/lib/tabelaRedimensionavel.js */
+.tabela-redimensionavel th,
+.tabela-redimensionavel td {
+	box-sizing: border-box;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.tabela-redimensionavel th {
+	position: relative;
+}
+
+.alca-redimensionar {
+	position: absolute;
+	top: 0;
+	right: 0;
+	width: 0.5rem;
+	height: 100%;
+	cursor: col-resize;
+	touch-action: none;
+}
+
+.alca-redimensionar:hover,
+.redimensionando-coluna .alca-redimensionar:active {
+	box-shadow: inset -2px 0 0 var(--color-primary-500);
+}
+
+.redimensionando-coluna {
+	cursor: col-resize;
+	user-select: none;
+}

@@ -8,6 +8,7 @@
 		TableHeadCell,
 		Badge
 	} from '$lib/uicomponents.js';
+	import { colunasRedimensionaveis } from '$lib/tabelaRedimensionavel.js';
 	import InfoCard from '$lib/components/InfoCard.svelte';
 
 	let { data } = $props();
@@ -169,7 +170,7 @@
 					>{camara.lotes.length} Lotes</span
 				>
 			</div>
-			<Table hoverable={true} shadow={false} divClass="overflow-x-auto">
+			<Table {@attach colunasRedimensionaveis()} hoverable={true} shadow={false} divClass="overflow-x-auto">
 				<TableHead class="bg-gray-50 dark:bg-gray-700">
 					<TableHeadCell>Posição</TableHeadCell>
 					<TableHeadCell>Tamanho</TableHeadCell>

@@ -34,7 +34,8 @@
 <Button id={menuId} outline color="dark" size="xs">
 	Ações <ChevronDownOutline class="ml-1 h-4 w-4" />
 </Button>
-<Dropdown triggeredBy={`#${menuId}`}>
+<!-- fixed: a tabela rola na horizontal e cortaria um menu posicionado dentro dela. -->
+<Dropdown triggeredBy={`#${menuId}`} strategy="fixed">
 	<DropdownHeader>{headerLabel}</DropdownHeader>
 	<DropdownItem onclick={onEdit}>
 		<EditOutline class="mr-2 h-4 w-4" />{editLabel}

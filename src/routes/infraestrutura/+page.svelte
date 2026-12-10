@@ -14,6 +14,7 @@
 		TableBodyCell,
 		ChevronRightOutline
 	} from '$lib/uicomponents.js';
+	import { colunasRedimensionaveis } from '$lib/tabelaRedimensionavel.js';
 	import InfraPrediosSection from './InfraPrediosSection.svelte';
 	import InfraCamarasSection from './InfraCamarasSection.svelte';
 	import InfraSensoresSection from './InfraSensoresSection.svelte';
@@ -543,10 +544,11 @@
 			</div>
 
 			<TableSearch
+				{@attach colunasRedimensionaveis()}
 				placeholder="Buscar por câmara, prédio, sensores ou status..."
 				hoverable={true}
 				bind:inputValue={searchTermAll}
-				divClass="overflow-hidden rounded-xl bg-white dark:bg-gray-800 shadow-none border border-gray-300 dark:border-gray-300"
+				divClass="overflow-x-auto rounded-xl bg-white dark:bg-gray-800 shadow-none border border-gray-300 dark:border-gray-300"
 				innerDivClass="flex flex-col items-start justify-between gap-4 p-4 md:flex-row md:flex-wrap"
 				searchClass="w-full md:w-1/2"
 			>

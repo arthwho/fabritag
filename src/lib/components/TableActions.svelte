@@ -76,7 +76,7 @@
 			{exportLabel}
 			<ChevronDownOutline class="h-4 w-4" />
 		</Button>
-		<Dropdown triggeredBy={`#${exportButtonId}`}>
+		<Dropdown triggeredBy={`#${exportButtonId}`} strategy="fixed">
 			{#each exportOptions as option}
 				<DropdownItem>{option}</DropdownItem>
 			{/each}

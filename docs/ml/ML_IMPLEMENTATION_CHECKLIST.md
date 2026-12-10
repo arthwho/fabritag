@@ -189,8 +189,18 @@ Critério de saída: histórico visível no Fabritag e reconciliado com os arqui
 Destino da carga:
 
 - O banco é o PostgreSQL 18.3 **nativo do Windows**: serviço `postgresql-x64-18`, `localhost:5432`, banco `fabritag`.
-- O Docker do `compose.yaml` (porta 5433) estava parado e **não** recebeu a carga.
+- O Docker do `compose.yaml` (porta 5433) estava parado e **não** recebeu a carga nesse momento. A carga no Docker foi feita depois (ver abaixo).
 - O carregador foi rodado com `DB_HOST=localhost DB_PORT=5432 DB_NAME=fabritag DB_USER=postgres DB_PASS=<senha local>`.
+
+Carga no banco do Docker (10/12/2026):
+
+- **Destino:** serviço `database` do `compose.yaml`, imagem `postgres:18-alpine`, volume `postgres_data_v18`. O schema era igual ao nativo nas 51 colunas e nos índices das 8 tabelas da carga.
+- **Backup:** `tmp/db_backup/fabritag_docker_antes_carga_20261210_125318.dump`.
+- **Como rodar:** pela porta 5433 do host, a conexão foi recusada. O carregador foi então executado num container temporário do backend, na rede interna do compose, com `docs/ml` montado só para leitura:
+  `docker compose run --rm --no-deps -v "<repo>/docs/ml:/work:ro" --entrypoint python backend /work/populate_online_retail.py /work/online_retail_output --apply`.
+  Foi uma única transação de cerca de 3 minutos.
+- **Previsões:** as tabelas `PREVISAO_EXECUCAO` (2 execuções) e `PREVISAO_DEMANDA_PRODUTO` (9.510 linhas) foram copiadas do banco nativo com `pg_dump -t` e `pg_restore`, sem retreinar o modelo.
+- **Conferência:** 19 indicadores idênticos ao banco nativo. Entre eles, contagens de todas as tabelas, lotes por status, saldo ativo (781.473), movimentações por tipo, soma das quantidades, órfãos e previsões.
 
 Manifesto carregado: `online_retail_output/manifest.json`, com SHA-256 `a3c5bce191feb43db2131e64d545a296071faf3b49f69aa11eca9f40275bf81a`. O SHA-256 da planilha de origem é `bcbe73b3…df2e980`.
 
