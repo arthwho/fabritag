@@ -1,5 +1,7 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { enhance } from '$app/forms';
+	import { goto } from '$app/navigation';
 	import {
 		Button,
 		Input,
@@ -19,6 +21,8 @@
 	import InfoCard from '$lib/components/InfoCard.svelte';
 	import TableActions from '$lib/components/TableActions.svelte';
 	import RowActionsMenu from '$lib/components/RowActionsMenu.svelte';
+	import PaginationFooter from '$lib/components/PaginationFooter.svelte';
+	import PrevisaoCell from '$lib/components/PrevisaoCell.svelte';
 	import LoteEditModal from './LoteEditModal.svelte';
 	import type { SubmitFunction } from '@sveltejs/kit';
 
@@ -32,7 +36,10 @@
 		sku: string | null;
 		unidade_medida: string | null;
 		total_lotes: number;
+		previsao?: { demanda_prevista: number; status: 'REPOR' | 'OK' | 'INATIVO'; pedido_sugerido: number } | null;
 	};
+
+	type ProdutoOption = Pick<ProdutoRow, 'id' | 'nome' | 'sku' | 'unidade_medida'>;
 
 	type ClienteOption = {
 		id: string;
@@ -77,13 +84,18 @@
 		};
 	};
 
+	// Produtos e lotes vêm paginados e filtrados pelo servidor; produtoOptions traz
+	// todos os produtos (só id, nome, SKU e unidade) para o seletor do modal de lotes.
 	let produtos = $derived((data.produtos || []) as ProdutoRow[]);
+	let produtoOptions = $derived((data.produtoOptions || []) as ProdutoOption[]);
 	let clientes = $derived((data.clientes || []) as ClienteOption[]);
 	let camaras = $derived((data.camaras || []) as CamaraOption[]);
 	let lotes = $derived((data.lotes || []) as LoteRow[]);
-	let activeSection = $state<'produtos' | 'lotes'>('produtos');
-	let searchProdutos = $state('');
-	let searchLotes = $state('');
+	let activeSection = $state<'produtos' | 'lotes'>(
+		untrack(() => (data.lotesBusca || data.lotesPagina > 1 ? 'lotes' : 'produtos'))
+	);
+	let searchProdutos = $state(untrack(() => data.produtosBusca));
+	let searchLotes = $state(untrack(() => data.lotesBusca));
 	let isProdutoModalOpen = $state(false);
 	let isLoteModalOpen = $state(false);
 	let isMoveLoteModalOpen = $state(false);
@@ -109,14 +121,6 @@
 	let loteModalTitle = $derived('Editar Lote');
 	let loteSubmitLabel = $derived('Salvar alterações');
 	let moveLoteModalTitle = $derived('Movimentar lote');
-
-	/** Normaliza texto para filtros sem acento e sem diferenciar maiúsculas. */
-	const normalize = (str: string) =>
-		str
-			.toString()
-			.toLowerCase()
-			.normalize('NFD')
-			.replace(/[\u0300-\u036f]/g, '');
 
 	const unidadeMedidaOptions = [
 		{ value: 'un', label: 'Unidade (un)' },
@@ -150,18 +154,56 @@
 		return toArray(lote.produto_nomes).map((nome) => String(nome));
 	}
 
-	let filteredProdutos = $derived(
-		produtos.filter((item) => {
-			const search = normalize(searchProdutos);
-			return Object.values(item).some((val) => normalize((val ?? '').toString()).includes(search));
-		})
+	type PageQuery = {
+		produtosPagina: number;
+		produtosBusca: string;
+		lotesPagina: number;
+		lotesBusca: string;
+	};
+
+	const SEARCH_DEBOUNCE_MS = 400;
+
+	/**
+	 * Recarrega a página com outra paginação/busca na URL, mantendo a da outra aba,
+	 * sem rolar nem perder o foco do campo de busca.
+	 */
+	function goToPage(changes: Partial<PageQuery>) {
+		const query: PageQuery = {
+			produtosPagina: data.produtosPagina,
+			produtosBusca: data.produtosBusca,
+			lotesPagina: data.lotesPagina,
+			lotesBusca: data.lotesBusca,
+			...changes
+		};
+		const params = new URLSearchParams();
+		for (const [key, value] of Object.entries(query)) {
+			const isDefault = key.endsWith('Pagina') ? value === 1 : value === '';
+			if (!isDefault) params.set(key, String(value));
+		}
+		const search = params.toString();
+		goto(search ? `?${search}` : '?', { keepFocus: true, noScroll: true, replaceState: true });
+	}
+
+	/** Agenda a busca no servidor após o usuário parar de digitar; volta para a página 1. */
+	function scheduleSearch(typed: string, current: string, toChanges: (busca: string) => Partial<PageQuery>) {
+		const busca = typed.trim();
+		if (busca === current) return;
+		const timer = setTimeout(() => goToPage(toChanges(busca)), SEARCH_DEBOUNCE_MS);
+		return () => clearTimeout(timer);
+	}
+
+	$effect(() =>
+		scheduleSearch(searchProdutos, untrack(() => data.produtosBusca), (busca) => ({
+			produtosBusca: busca,
+			produtosPagina: 1
+		}))
 	);
 
-	let filteredLotes = $derived(
-		lotes.filter((item) => {
-			const search = normalize(searchLotes);
-			return Object.values(item).some((val) => normalize((val ?? '').toString()).includes(search));
-		})
+	$effect(() =>
+		scheduleSearch(searchLotes, untrack(() => data.lotesBusca), (busca) => ({
+			lotesBusca: busca,
+			lotesPagina: 1
+		}))
 	);
 
 	/** Limpa mensagens de erro dos formulários de produtos e lotes. */
@@ -398,13 +440,13 @@
 			data-variant="Up"
 			title="Total de produtos"
 			description="Total de produtos no banco de dados"
-			value={produtos.length}
+			value={data.produtosTotalGeral}
 		/>
 		<InfoCard
 			data-variant="Up"
 			title="Total de lotes"
 			description="Total de lotes no banco de dados"
-			value={lotes.length}
+			value={data.lotesTotalGeral}
 		/>
 	</div>
 
@@ -457,10 +499,11 @@
 				<TableHeadCell>SKU</TableHeadCell>
 				<TableHeadCell>Unidade</TableHeadCell>
 				<TableHeadCell>Total de Lotes</TableHeadCell>
+				<TableHeadCell>Previsão (semana)</TableHeadCell>
 				<TableHeadCell class="text-right">Ações</TableHeadCell>
 			</TableHead>
 			<TableBody>
-				{#each filteredProdutos as produto}
+				{#each produtos as produto}
 					<TableBodyRow>
 						<form
 							method="POST"
@@ -477,6 +520,7 @@
 						<TableBodyCell>{produto.sku || '-'}</TableBodyCell>
 						<TableBodyCell>{produto.unidade_medida || '-'}</TableBodyCell>
 						<TableBodyCell>{produto.total_lotes ?? 0}</TableBodyCell>
+						<TableBodyCell><PrevisaoCell previsao={produto.previsao} /></TableBodyCell>
 						<TableBodyCell class="text-right">
 							<RowActionsMenu
 								menuId={`produto-actions-button-${produto.id}`}
@@ -488,13 +532,21 @@
 					</TableBodyRow>
 				{:else}
 					<TableBodyRow>
-						<TableBodyCell colspan={7} class="py-4 text-center text-gray-500">
+						<TableBodyCell colspan={8} class="py-4 text-center text-gray-500">
 							Nenhum produto encontrado para "{searchProdutos}".
 						</TableBodyCell>
 					</TableBodyRow>
 				{/each}
 			</TableBody>
 		</TableSearch>
+		<PaginationFooter
+			pagina={data.produtosPagina}
+			itensPorPagina={data.itensPorPagina}
+			itensNaPagina={produtos.length}
+			total={data.produtosTotal}
+			rotulo="produtos"
+			onPageChange={(pagina) => goToPage({ produtosPagina: pagina })}
+		/>
 	{:else}
 		<TableSearch
 			placeholder="Buscar por EPC tag, produto, status ou quantidade..."
@@ -517,7 +569,7 @@
 				<TableHeadCell class="text-right">Ações</TableHeadCell>
 			</TableHead>
 			<TableBody>
-				{#each filteredLotes as lote}
+				{#each lotes as lote}
 					<TableBodyRow>
 						<TableBodyCell>{lote.epc_tag || lote.id}</TableBodyCell>
 						<TableBodyCell
@@ -559,6 +611,14 @@
 				{/each}
 			</TableBody>
 		</TableSearch>
+		<PaginationFooter
+			pagina={data.lotesPagina}
+			itensPorPagina={data.itensPorPagina}
+			itensNaPagina={lotes.length}
+			total={data.lotesTotal}
+			rotulo="lotes"
+			onPageChange={(pagina) => goToPage({ lotesPagina: pagina })}
+		/>
 	{/if}
 
 	<Modal bind:open={isProdutoModalOpen} title={produtoModalTitle} size="md">
@@ -625,7 +685,7 @@
 		bind:loteQuantidades
 		{formError}
 		{isSubmitting}
-		{produtos}
+		produtos={produtoOptions}
 		onSubmit={handleLoteSubmit}
 		onNovoProduto={openProdutoModal}
 		onMoveLote={openMoveLoteModal}

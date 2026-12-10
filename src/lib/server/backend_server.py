@@ -3,8 +3,10 @@ from flask_cors import CORS
 import os
 import time
 import database_manager as db
+import previsao_db
 from auth import auth_bp, init_auth_schema
 from uuid import UUID
+from datetime import datetime
 
 app = Flask(__name__)
 CORS_ORIGINS = [
@@ -244,17 +246,40 @@ def delete_produto(produto_id):
         return jsonify({"error": str(e)}), 500
 
 
+MAX_PAGE_LIMIT = 200
+
+
+def read_pagination_args(default_limit=None):
+    """Lê ``limit``, ``offset`` e ``busca`` da query string.
+
+    ``limit`` fica entre 1 e MAX_PAGE_LIMIT; sem ele, vale ``default_limit``
+    (None significa sem paginação). Lança ValueError para valores não inteiros.
+    """
+    try:
+        raw_limit = request.args.get('limit')
+        limit = default_limit if raw_limit is None else min(max(int(raw_limit), 1), MAX_PAGE_LIMIT)
+        offset = max(int(request.args.get('offset', 0)), 0)
+    except ValueError:
+        raise ValueError("limit e offset devem ser inteiros") from None
+    busca = request.args.get('busca', '').strip() or None
+    return limit, offset, busca
+
+
 @app.route('/api/batches', methods=['GET'])
 @app.route('/api/lotes', methods=['GET'])
 def get_batches():
-    """Lista lotes taggeados.
+    """Lista uma página de lotes taggeados.
 
-    Atende tanto /api/batches quanto /api/lotes e retorna a estrutura preparada
-    por db.fetch_batch().
+    Atende tanto /api/batches quanto /api/lotes. Parâmetros opcionais:
+    ``limit`` (1 a 200, padrão 50), ``offset`` (padrão 0) e ``busca``.
+    Retorna {"total", "total_geral", "lotes"} preparado por db.fetch_batch().
     """
     try:
-        batches = db.fetch_batch()
+        limit, offset, busca = read_pagination_args(default_limit=50)
+        batches = db.fetch_batch(limit=limit, offset=offset, busca=busca)
         return jsonify(batches)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -631,9 +656,17 @@ def get_dashboard():
     """Retorna dados consolidados para o dashboard.
 
     A resposta inclui contadores e últimas movimentações calculadas no banco.
+    Os parâmetros opcionais ``inicio`` e ``fim`` (ISO 8601, horário local, fim
+    exclusivo) limitam o total e a lista de movimentações ao período.
     """
     try:
-        dashboard_data = db.fetch_dashboard_data()
+        try:
+            inicio = datetime.fromisoformat(request.args['inicio']) if request.args.get('inicio') else None
+            fim = datetime.fromisoformat(request.args['fim']) if request.args.get('fim') else None
+        except ValueError:
+            return jsonify({"error": "Parâmetros inicio/fim devem estar em ISO 8601"}), 400
+        dashboard_data = db.fetch_dashboard_data(inicio, fim)
+        attach_previsao(dashboard_data["ultimas_movimentacoes"], id_key="produto_id")
         return jsonify(dashboard_data)
     except Exception as e:
         return jsonify({"error": str(e)}), 500
@@ -652,13 +685,62 @@ def get_infraestrutura():
     
 @app.route('/api/produtos', methods=['GET'])
 def get_produtos():
-    """Retorna dados completos da página de produtos.
+    """Retorna dados da página de produtos.
 
-    Inclui produtos cadastrados e lotes ainda sem associação válida.
+    Inclui produtos cadastrados e lotes ainda sem associação válida. Com
+    ``limit``/``offset``/``busca`` devolve só uma página de produtos; sem
+    ``limit`` devolve todos (usado pelas notificações de lotes sem produto).
     """
     try:
-        produtos_data = db.fetch_pagina_produtos_data()
+        limit, offset, busca = read_pagination_args()
+        produtos_data = db.fetch_pagina_produtos_data(limit=limit, offset=offset, busca=busca)
+        # Só a listagem paginada exibe a previsão; a chamada sem limit serve às notificações.
+        if limit is not None:
+            attach_previsao(produtos_data["produtos"], id_key="id")
         return jsonify(produtos_data)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+def attach_previsao(itens, id_key):
+    """Anexa ``previsao`` (demanda prevista, status e pedido sugerido) a cada item.
+
+    Itens cujo produto não tem previsão recebem ``previsao = None``.
+    """
+    previsoes = previsao_db.fetch_previsoes_por_produto(item.get(id_key) for item in itens)
+    for item in itens:
+        item["previsao"] = previsoes.get(str(item.get(id_key)))
+
+
+@app.route('/api/previsoes/resumo', methods=['GET'])
+def get_previsoes_resumo():
+    """Retorna a execução de previsão mais recente e os totais de reposição.
+
+    Resposta: {"execucao", "total_produtos", "produtos_repor",
+    "produtos_inativos", "unidades_previstas", "unidades_sugeridas"};
+    {"execucao": null} quando nenhuma previsão foi importada.
+    """
+    try:
+        return jsonify(previsao_db.fetch_resumo_previsao())
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/previsoes', methods=['GET'])
+def get_previsoes():
+    """Lista uma página de previsões por produto da execução mais recente.
+
+    Parâmetros opcionais: ``limit`` (1 a 200, padrão 50), ``offset``,
+    ``busca`` (nome do produto) e ``status`` (REPOR, OK ou INATIVO).
+    """
+    try:
+        limit, offset, busca = read_pagination_args(default_limit=50)
+        status = request.args.get('status', '').strip().upper() or None
+        return jsonify(previsao_db.fetch_previsoes(limit=limit, offset=offset, busca=busca, status=status))
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 

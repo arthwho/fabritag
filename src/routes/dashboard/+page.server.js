@@ -59,14 +59,40 @@ function enrichMovimentacoes(dashboardData) {
 }
 
 /**
- * Carrega os dados do dashboard.
+ * Carrega os dados do dashboard e o resumo da previsão de demanda.
  *
- * @param {object} input - Contexto da rota.
- * @param {typeof fetch} input.fetch - Fetch server-side do SvelteKit.
- * @returns {Promise<{dashboard: object|null, error: string|null}>} Dados da página.
  * @type {import('./$types').PageServerLoad}
  */
 export async function load({ fetch }) {
+	const [dashboardData, previsaoResumo] = await Promise.all([
+		loadDashboard(fetch),
+		fetchPrevisaoResumo(fetch)
+	]);
+	return { ...dashboardData, previsaoResumo };
+}
+
+/**
+ * Busca o resumo da previsão; uma falha não impede o dashboard de carregar.
+ *
+ * @param {typeof fetch} fetch - Fetch server-side do SvelteKit.
+ * @returns {Promise<object|null>} Resumo da execução mais recente ou null.
+ */
+async function fetchPrevisaoResumo(fetch) {
+	try {
+		const response = await fetch(backendUrl('/api/previsoes/resumo'));
+		return response.ok ? await response.json() : null;
+	} catch (error) {
+		console.error('Error fetching previsao resumo:', error);
+		return null;
+	}
+}
+
+/**
+ * Carrega os indicadores e as últimas movimentações do dashboard.
+ *
+ * @param {typeof fetch} fetch - Fetch server-side do SvelteKit.
+ */
+async function loadDashboard(fetch) {
 	try {
 		const response = await fetch(backendUrl('/api/dashboard'));
 		if (response.ok) {

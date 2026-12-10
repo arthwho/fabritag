@@ -16,7 +16,8 @@
 		UserHeadsetSolid,
 		BookSolid,
 		LifeSaverSolid,
-		UserSettingsSolid
+		UserSettingsSolid,
+		ChartLineUpOutline
 	} from 'flowbite-svelte-icons';
 	import { page } from '$app/stores';
 	import logo from '$lib/assets/logo-on-white.svg';
@@ -78,6 +79,15 @@
 						class="h-5 w-5 text-gray-500 group-hover:text-gray-900 dark:text-gray-400 dark:group-hover:text-white"
 					/>
 				{/if}
+			{/snippet}
+		</SidebarItem>
+		<SidebarItem label="Previsão" href="/previsao" {spanClass} {activeClass} {nonActiveClass}>
+			{#snippet icon()}
+				<ChartLineUpOutline
+					class="h-5 w-5 {$page.url.pathname.startsWith('/previsao')
+						? 'text-orange-700'
+						: 'text-gray-500 group-hover:text-gray-900 dark:text-gray-400 dark:group-hover:text-white'}"
+				/>
 			{/snippet}
 		</SidebarItem>
 		<!-- <SidebarItem label="Relatórios" href="/relatorios" {spanClass} {activeClass} {nonActiveClass}>

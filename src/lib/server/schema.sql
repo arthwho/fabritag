@@ -166,6 +166,36 @@ CREATE TABLE IF NOT EXISTS MOVIMENTACAO_LOTE_PRODUTO (
 CREATE INDEX IF NOT EXISTS idx_movimentacao_lote_produto_mov ON MOVIMENTACAO_LOTE_PRODUTO(movimentacao_id);
 CREATE INDEX IF NOT EXISTS idx_movimentacao_lote_produto_produto ON MOVIMENTACAO_LOTE_PRODUTO(produto_tipo_id, movimentacao_id);
 
+-- Tabelas 8.3 e 8.4: previsões de demanda semanais, versionadas por execução.
+-- Gravadas por docs/ml/05_importar_previsao.py; a API só lê (ver previsao_db.py).
+CREATE TABLE IF NOT EXISTS PREVISAO_EXECUCAO (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    modelo VARCHAR(60) NOT NULL,
+    semana_inicio DATE NOT NULL,
+    semana_fim DATE NOT NULL,
+    gerado_em TIMESTAMPTZ NOT NULL,
+    importado_em TIMESTAMPTZ NOT NULL DEFAULT now(),
+    nivel_servico FLOAT NOT NULL,
+    lead_time_semanas INT NOT NULL,
+    manifesto_sha256 VARCHAR(64),
+    metricas JSONB NOT NULL DEFAULT '{}'::jsonb,
+    UNIQUE (modelo, semana_inicio, gerado_em)
+);
+
+CREATE TABLE IF NOT EXISTS PREVISAO_DEMANDA_PRODUTO (
+    execucao_id UUID REFERENCES PREVISAO_EXECUCAO(id) ON DELETE CASCADE,
+    produto_tipo_id UUID REFERENCES PRODUTO_TIPO(id) ON DELETE CASCADE,
+    demanda_prevista FLOAT NOT NULL,
+    estoque_seguranca FLOAT NOT NULL,
+    ponto_reposicao FLOAT NOT NULL,
+    nivel_alvo FLOAT NOT NULL,
+    inativo BOOLEAN NOT NULL,
+    segmento_demanda VARCHAR(30),
+    PRIMARY KEY (execucao_id, produto_tipo_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_previsao_demanda_produto_produto ON PREVISAO_DEMANDA_PRODUTO(produto_tipo_id);
+
 DROP TABLE IF EXISTS MOVIMENTACAO;
 
 -- Tabela 10 (novamente, listada como 10 na página 8 do PDF, mas é USUARIO)

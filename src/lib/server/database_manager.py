@@ -168,6 +168,8 @@ def _repack_lotes_na_camara(cur, camara_id, strict=True):
         "over_capacity": total_required > capacity,
     }
 
+_lote_produto_assoc_ready = False
+
 def _ensure_lote_produto_assoc_table(cur):
     """Garante a existência e o formato mínimo da tabela LOTE_PRODUTO_ASSOC.
 
@@ -175,7 +177,12 @@ def _ensure_lote_produto_assoc_table(cur):
         cur: cursor PostgreSQL usado para executar DDL/DML na transação atual.
 
     Deve ser chamada antes de ler ou alterar associações de produtos por lote.
+    Roda uma vez por processo, pelo mesmo motivo de
+    _ensure_lote_location_columns (lock exclusivo a cada requisição).
     """
+    global _lote_produto_assoc_ready
+    if _lote_produto_assoc_ready:
+        return
     cur.execute(
         "CREATE TABLE IF NOT EXISTS LOTE_PRODUTO_ASSOC ("
         "epc_tag VARCHAR(50) REFERENCES LOTE_TAGGEADO(epc_tag) ON DELETE CASCADE, "
@@ -188,13 +195,21 @@ def _ensure_lote_produto_assoc_table(cur):
     cur.execute("UPDATE LOTE_PRODUTO_ASSOC SET quantidade = 1 WHERE quantidade IS NULL")
     cur.execute("ALTER TABLE LOTE_PRODUTO_ASSOC ALTER COLUMN quantidade SET DEFAULT 1")
     cur.execute("ALTER TABLE LOTE_PRODUTO_ASSOC ALTER COLUMN quantidade SET NOT NULL")
+    _lote_produto_assoc_ready = True
+
+_lote_location_columns_ready = False
 
 def _ensure_lote_location_columns(cur):
     """Garante as colunas de localização atual do lote.
 
     Mantém o backend compatível com bancos já criados antes da remoção da
-    tabela MOVIMENTACAO.
+    tabela MOVIMENTACAO. Roda uma vez por processo: ALTER TABLE pede lock
+    exclusivo mesmo com IF NOT EXISTS e, a cada requisição, enfileirava as
+    leituras de LOTE_TAGGEADO.
     """
+    global _lote_location_columns_ready
+    if _lote_location_columns_ready:
+        return
     cur.execute("ALTER TABLE LOTE_TAGGEADO ADD COLUMN IF NOT EXISTS camara_id UUID REFERENCES CAMARA(id)")
     cur.execute("ALTER TABLE LOTE_TAGGEADO ADD COLUMN IF NOT EXISTS posicao_vaga INT")
     cur.execute("ALTER TABLE LOTE_TAGGEADO ADD COLUMN IF NOT EXISTS data_entrada TIMESTAMP")
@@ -228,6 +243,7 @@ def _ensure_lote_location_columns(cur):
         END $$;
         """
     )
+    _lote_location_columns_ready = True
 
 def _ensure_leitura_bruta_movimentacao_column(cur):
     cur.execute("ALTER TABLE LEITURA_BRUTA ADD COLUMN IF NOT EXISTS movimentacao VARCHAR(20)")
@@ -499,17 +515,32 @@ def _upsert_endereco(cur, endereco_data=None, endereco=None, current_endereco_id
     }
     return row[0], _format_endereco(endereco_row), endereco_row
 
-def fetch_batch():
-    """Lista os lotes taggeados com produtos, quantidades e localização atual.
+def fetch_batch(limit=50, offset=0, busca=None):
+    """Lista uma página de lotes taggeados com produtos, quantidades e localização.
 
-    Não recebe parâmetros. Usa uma conexão do pool, consulta lotes e
-    movimentações, e retorna uma lista de dicionários pronta para a API.
+    Parâmetros:
+        limit: quantidade máxima de lotes na página.
+        offset: quantos lotes pular, na ordem de EPC.
+        busca: texto opcional procurado no EPC, no status e no nome/SKU dos produtos.
+
+    Retorna {"total": lotes que atendem à busca, "total_geral": todos os lotes,
+    "lotes": lista da página}. A paginação é feita no banco porque a base pode
+    ter centenas de milhares de lotes.
     """
     conn = get_db_connection()
     cur = conn.cursor()
     try:
         _ensure_lote_produto_assoc_table(cur)
         _ensure_lote_location_columns(cur)
+
+        filtro_sql, filtro_params = _lote_busca_filter(busca)
+        cur.execute(f"SELECT COUNT(*) FROM LOTE_TAGGEADO l WHERE {filtro_sql}", filtro_params)
+        total = cur.fetchone()[0]
+        if busca:
+            cur.execute("SELECT COUNT(*) FROM LOTE_TAGGEADO")
+            total_geral = cur.fetchone()[0]
+        else:
+            total_geral = total
 
         cur.execute(
             "SELECT l.epc_tag, l.produto_tipo_id, l.quantidade_atual, l.status, "
@@ -518,7 +549,7 @@ def fetch_batch():
             "COALESCE(prod_assoc.produto_nomes, CASE WHEN pt_legacy.nome IS NOT NULL THEN ARRAY[pt_legacy.nome]::TEXT[] ELSE ARRAY[]::TEXT[] END), "
             "COALESCE(prod_assoc.produto_quantidades, CASE WHEN pt_legacy.nome IS NOT NULL THEN ARRAY[COALESCE(l.quantidade_atual, 1)]::FLOAT[] ELSE ARRAY[]::FLOAT[] END), "
             "COALESCE(prod_assoc.quantidade_total, COALESCE(l.quantidade_atual, 0)) "
-            "FROM LOTE_TAGGEADO l "
+            f"FROM (SELECT * FROM LOTE_TAGGEADO l WHERE {filtro_sql} ORDER BY l.epc_tag LIMIT %s OFFSET %s) l "
             "LEFT JOIN PRODUTO_TIPO pt_legacy ON pt_legacy.id = l.produto_tipo_id "
             "LEFT JOIN LATERAL ("
             "  SELECT ARRAY_AGG(lp.produto_tipo_id::TEXT ORDER BY lp.produto_tipo_id) AS produto_ids, "
@@ -530,11 +561,12 @@ def fetch_batch():
             "  WHERE lp.epc_tag = l.epc_tag"
             ") prod_assoc ON TRUE "
             "LEFT JOIN CAMARA c_atual ON c_atual.id = l.camara_id "
-            "ORDER BY l.epc_tag"
+            "ORDER BY l.epc_tag",
+            (*filtro_params, limit, offset),
         )
         rows = cur.fetchall()
         conn.commit()
-        return [
+        lotes = [
             {
                 "id": row[0],
                 "nome": f"{', '.join(row[7]) if row[7] else 'Lote sem produto'} ({row[0]})",
@@ -558,26 +590,43 @@ def fetch_batch():
             }
             for row in rows
         ]
+        return {"total": total, "total_geral": total_geral, "lotes": lotes}
     finally:
         cur.close()
         release_db_connection(conn)
 
-def fetch_produtos():
-    """Busca tipos de produtos em formato simples para seletores.
+def _lote_busca_filter(busca):
+    """Monta o WHERE (alias ``l``) da busca de lotes e seus parâmetros.
 
-    Retorna uma lista com id e nome, incluindo o SKU no texto quando existir.
+    Os produtos que casam com a busca são resolvidos primeiro (tabela pequena)
+    e depois usados nos índices de LOTE_PRODUTO_ASSOC, evitando avaliar o
+    nome do produto para cada um dos lotes.
+    """
+    if not busca:
+        return "TRUE", ()
+    padrao = f"%{busca}%"
+    produtos_sql = "SELECT id FROM PRODUTO_TIPO WHERE nome ILIKE %s OR sku ILIKE %s"
+    return (
+        "(l.epc_tag ILIKE %s OR l.status ILIKE %s "
+        f"OR l.produto_tipo_id IN ({produtos_sql}) "
+        f"OR l.epc_tag IN (SELECT epc_tag FROM LOTE_PRODUTO_ASSOC WHERE produto_tipo_id IN ({produtos_sql})))",
+        (padrao, padrao, padrao, padrao, padrao, padrao),
+    )
+
+def fetch_produtos():
+    """Busca tipos de produtos em formato compacto para seletores.
+
+    Retorna id, nome, SKU e unidade de medida de todos os produtos, sem a
+    contagem de lotes, que é a parte cara da listagem completa.
     """
     conn = get_db_connection()
     cur = conn.cursor()
     try:
         cur.execute(
-            "SELECT id, nome, sku FROM PRODUTO_TIPO ORDER BY nome"
+            "SELECT id, nome, sku, unidade_medida FROM PRODUTO_TIPO ORDER BY nome"
         )
         return [
-            {
-                "id": row[0],
-                "nome": row[1] if not row[2] else f"{row[1]} ({row[2]})"
-            }
+            {"id": row[0], "nome": row[1], "sku": row[2], "unidade_medida": row[3]}
             for row in cur.fetchall()
         ]
     finally:
@@ -1197,11 +1246,12 @@ def process_tag_event(epc_tag, sensor_id, event, rssi):
         cur.close()
         release_db_connection(conn)
 
-def fetch_dashboard_data():
+def fetch_dashboard_data(inicio=None, fim=None):
     """Monta os indicadores usados pelo dashboard.
 
-    Retorna totais de câmaras, sensores, lotes, movimentações do dia e as
-    últimas movimentações formatadas para a interface.
+    Retorna totais de câmaras, sensores e lotes, o total de movimentações em
+    ``[inicio, fim)`` (limites opcionais) e as 10 movimentações mais recentes
+    desse mesmo período, formatadas para a interface.
     """
     conn = get_db_connection()
     cur = conn.cursor()
@@ -1215,35 +1265,63 @@ def fetch_dashboard_data():
         cur.execute("SELECT COUNT(*) FROM SENSOR")
         total_sensores = cur.fetchone()[0]
 
-        cur.execute("SELECT COUNT(DISTINCT epc_tag) FROM LOTE_TAGGEADO")
+        # epc_tag é a chave primária: COUNT(*) é equivalente e evita ordenar 500 mil+ EPCs.
+        cur.execute("SELECT COUNT(*) FROM LOTE_TAGGEADO")
         total_lotes = cur.fetchone()[0]
 
-        cur.execute("SELECT COUNT(*) FROM LEITURA_BRUTA WHERE data_hora::date = CURRENT_DATE")
-        movimentacoes_hoje = cur.fetchone()[0]
-        
+        period_sql = "(%s::timestamp IS NULL OR data_hora >= %s) AND (%s::timestamp IS NULL OR data_hora < %s)"
+        period_params = (inicio, inicio, fim, fim)
+
+        cur.execute(f"SELECT COUNT(*) FROM MOVIMENTACAO_LOTE WHERE {period_sql}", period_params)
+        total_movimentacoes = cur.fetchone()[0]
+
         cur.execute(
-            "SELECT lb.id, lb.epc_tag, COALESCE(c.nome, 'Desconhecido'), "
-            "COALESCE(lb.movimentacao, '-'), lb.data_hora "
-            "FROM LEITURA_BRUTA lb "
-            "LEFT JOIN SENSOR s ON s.id = lb.sensor_id "
-            "LEFT JOIN CAMARA c ON c.id = s.camara_id "
-            "ORDER BY lb.data_hora DESC LIMIT 10"
+            f"""
+            SELECT m.id,
+                   pt.id,
+                   COALESCE(pt.nome, mp.produto_nome_snapshot, m.epc_tag),
+                   COALESCE(cd.nome, co.nome, 'Desconhecido'),
+                   c.nome_razao_social,
+                   COALESCE(m.tipo_movimentacao, '-'),
+                   m.data_hora
+            FROM (
+                SELECT * FROM MOVIMENTACAO_LOTE
+                WHERE {period_sql}
+                ORDER BY data_hora DESC LIMIT 10
+            ) m
+            LEFT JOIN LATERAL (
+                SELECT produto_tipo_id, produto_nome_snapshot
+                FROM MOVIMENTACAO_LOTE_PRODUTO
+                WHERE movimentacao_id = m.id
+                ORDER BY produto_nome_snapshot
+                LIMIT 1
+            ) mp ON TRUE
+            LEFT JOIN LOTE_TAGGEADO l ON l.epc_tag = m.epc_tag
+            LEFT JOIN PRODUTO_TIPO pt ON pt.id = COALESCE(mp.produto_tipo_id, l.produto_tipo_id)
+            LEFT JOIN CLIENTE c ON c.id = pt.cliente_id
+            LEFT JOIN CAMARA cd ON cd.id = m.camara_destino_id
+            LEFT JOIN CAMARA co ON co.id = m.camara_origem_id
+            ORDER BY m.data_hora DESC
+            """,
+            period_params,
         )
         movimentacoes = []
         for row in cur.fetchall():
             movimentacoes.append({
-                "id": row[0],
-                "produto": row[1],
-                "camara": row[2],
-                "movimentacao": row[3],
-                "data": row[4].strftime("%Y-%m-%d %H:%M:%S") if row[4] else None
+                "id": str(row[0]),
+                "produto_id": str(row[1]) if row[1] else None,
+                "produto": row[2],
+                "camara": row[3],
+                "cliente": row[4],
+                "movimentacao": row[5],
+                "data": row[6].strftime("%Y-%m-%d %H:%M:%S") if row[6] else None
             })
 
         result = {
             "total_camaras": total_camaras,
             "total_sensores": total_sensores,
             "total_lotes": total_lotes,
-            "movimentacoes_hoje": movimentacoes_hoje,
+            "total_movimentacoes": total_movimentacoes,
             "ultimas_movimentacoes": movimentacoes
         }
         conn.commit()
@@ -1368,11 +1446,17 @@ def fetch_infraestrutura_data():
         cur.close()
         release_db_connection(conn)
 
-def fetch_pagina_produtos_data():
+def fetch_pagina_produtos_data(limit=None, offset=0, busca=None):
     """Monta dados da página de produtos e lotes sem produto.
 
-    Retorna produtos com cliente, SKU, unidade e contagem de lotes, além de
-    EPCs ainda não associados a produtos válidos.
+    Parâmetros:
+        limit: tamanho da página; None devolve todos os produtos.
+        offset: quantos produtos pular, na ordem de nome.
+        busca: texto opcional procurado no ID, nome, SKU, unidade e cliente.
+
+    Retorna {"produtos", "total" (que atendem à busca), "total_geral",
+    "lotes_sem_produto"}. Os produtos trazem cliente, SKU, unidade e contagem
+    de lotes; lotes_sem_produto lista EPCs ainda sem produto válido.
     """
     conn = get_db_connection()
     cur = conn.cursor()
@@ -1380,13 +1464,30 @@ def fetch_pagina_produtos_data():
         _ensure_lote_produto_assoc_table(cur)
         _ensure_lote_location_columns(cur)
 
+        filtro_sql, filtro_params = _produto_busca_filter(busca)
         cur.execute(
-            "SELECT pt.id, pt.cliente_id, COALESCE(c.nome_razao_social, '-'), pt.nome, pt.sku, pt.unidade_medida, COUNT(DISTINCT lt.epc_tag) "
-            "FROM PRODUTO_TIPO pt "
-            "LEFT JOIN CLIENTE c ON c.id = pt.cliente_id "
-            "LEFT JOIN LOTE_TAGGEADO lt ON lt.produto_tipo_id = pt.id "
-            "GROUP BY pt.id, pt.cliente_id, c.nome_razao_social, pt.nome, pt.sku, pt.unidade_medida "
-            "ORDER BY pt.nome"
+            "SELECT COUNT(*) FILTER (WHERE " + filtro_sql + "), COUNT(*) "
+            "FROM PRODUTO_TIPO pt LEFT JOIN CLIENTE c ON c.id = pt.cliente_id",
+            filtro_params,
+        )
+        total, total_geral = cur.fetchone()
+
+        cur.execute(
+            "WITH pagina AS ("
+            "  SELECT pt.id, pt.cliente_id, c.nome_razao_social, pt.nome, pt.sku, pt.unidade_medida "
+            "  FROM PRODUTO_TIPO pt LEFT JOIN CLIENTE c ON c.id = pt.cliente_id "
+            f"  WHERE {filtro_sql} ORDER BY pt.nome, pt.id LIMIT %s OFFSET %s"
+            ") "
+            # Conta só os lotes dos produtos da página, em uma única varredura agregada.
+            "SELECT p.id, p.cliente_id, COALESCE(p.nome_razao_social, '-'), p.nome, p.sku, p.unidade_medida, "
+            "COALESCE(lt.total_lotes, 0) "
+            "FROM pagina p "
+            "LEFT JOIN ("
+            "  SELECT produto_tipo_id, COUNT(*) AS total_lotes FROM LOTE_TAGGEADO "
+            "  WHERE produto_tipo_id IN (SELECT id FROM pagina) GROUP BY produto_tipo_id"
+            ") lt ON lt.produto_tipo_id = p.id "
+            "ORDER BY p.nome, p.id",
+            (*filtro_params, limit, offset),
         )
         produtos = []
         for row in cur.fetchall():
@@ -1412,11 +1513,21 @@ def fetch_pagina_produtos_data():
 
         return {
             "produtos": produtos,
+            "total": total,
+            "total_geral": total_geral,
             "lotes_sem_produto": lotes_sem_produto
         }
     finally:
         cur.close()
         release_db_connection(conn)
+
+def _produto_busca_filter(busca):
+    """Monta o WHERE da busca de produtos (aliases ``pt`` e ``c``) e seus parâmetros."""
+    if not busca:
+        return "TRUE", ()
+    padrao = f"%{busca}%"
+    campos = ["pt.id::text", "pt.nome", "pt.sku", "pt.unidade_medida", "c.nome_razao_social"]
+    return "(" + " OR ".join(f"{campo} ILIKE %s" for campo in campos) + ")", (padrao,) * len(campos)
 
 def create_produto_tipo(cliente_id=None, nome=None, sku=None, unidade_medida=None):
     """Cria um tipo de produto.

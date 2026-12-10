@@ -17,7 +17,9 @@
 		FileExportOutline
 	} from '$lib/uicomponents.js';
 	import InfoCard from '$lib/components/InfoCard.svelte';
+	import PrevisaoCell from '$lib/components/PrevisaoCell.svelte';
 	import { apiPath } from '$lib/api.js';
+	import { formatUnidades, formatSemanaPrevista } from '$lib/previsao.js';
 
 	import { sensorStore } from '$lib/dispositivos.svelte.js';
 
@@ -25,6 +27,8 @@
 	let dashboard = $state(untrack(() => data.dashboard));
 	let dashboardError = $state(untrack(() => data.error));
 	let lastDashboardUpdate = $state<Date | null>(null);
+	// Total do período filtrado; nulo até a primeira resposta com o filtro aplicado.
+	let totalMovimentacoes = $state<number | null>(null);
 
 	let searchTerm = $state('');
 	let dashboardFilter = $state('Hoje');
@@ -35,9 +39,8 @@
 
 	onMount(() => {
 		const stopPolling = sensorStore.startPolling();
+		// A primeira atualização é feita pelo $effect do filtro de período.
 		const dashboardInterval = setInterval(refreshDashboard, 2000);
-
-		refreshDashboard();
 
 		return () => {
 			stopPolling();
@@ -52,16 +55,6 @@
 			.toLowerCase()
 			.normalize('NFD')
 			.replace(/[\u0300-\u036f]/g, '');
-
-	/** Compara se duas datas estão no mesmo dia local. */
-	const isSameDay = (dateA: Date, dateB: Date) =>
-		dateA.getFullYear() === dateB.getFullYear() &&
-		dateA.getMonth() === dateB.getMonth() &&
-		dateA.getDate() === dateB.getDate();
-
-	/** Converte timestamp numérico em Date quando houver valor válido. */
-	const dateFromTimestamp = (timestamp: number | null | undefined) =>
-		typeof timestamp === 'number' ? new Date(timestamp) : null;
 
 	const parseMovimentacaoDate = (value: string | null | undefined) => {
 		if (!value) return null;
@@ -97,16 +90,53 @@
 		};
 	};
 
+	/** Formata Date como "YYYY-MM-DDTHH:mm:ss" no horário local, como o banco grava. */
+	const toLocalIso = (date: Date) => {
+		const pad = (value: number) => String(value).padStart(2, '0');
+		return (
+			`${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
+			`T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+		);
+	};
+
+	/** Intervalo [inicio, fim) do filtro de período; limites ausentes não restringem. */
+	const periodRange = (filter: string, date: Date | undefined) => {
+		const now = new Date();
+		const day = (base: Date, offset: number) =>
+			new Date(base.getFullYear(), base.getMonth(), base.getDate() + offset);
+
+		if (filter === 'Hoje') return { inicio: day(now, 0), fim: day(now, 1) };
+		if (filter === 'Ontem') return { inicio: day(now, -1), fim: day(now, 0) };
+		if (filter === 'Ultimos 7 dias') return { inicio: day(now, -6) };
+		if (filter === 'Ultimos Mês') return { inicio: day(now, -29) };
+		if (filter === 'Data selecionada' && date) return { inicio: day(date, 0), fim: day(date, 1) };
+		return {};
+	};
+
+	// Filtro da requisição mais recente; respostas de um filtro anterior são descartadas.
+	let currentPeriodFilter = '';
+
 	const refreshDashboard = async () => {
+		const periodFilter = `${dashboardFilter}|${selectedDate?.getTime() ?? ''}`;
+		currentPeriodFilter = periodFilter;
+		const { inicio, fim } = periodRange(dashboardFilter, selectedDate);
+		const params = new URLSearchParams();
+		if (inicio) params.set('inicio', toLocalIso(inicio));
+		if (fim) params.set('fim', toLocalIso(fim));
+		const query = params.toString() ? `?${params}` : '';
+
 		try {
-			const response = await fetch(apiPath('/dashboard'));
+			const response = await fetch(apiPath(`/dashboard${query}`));
+			if (periodFilter !== currentPeriodFilter) return;
 			if (!response.ok) {
 				dashboardError = `Falha ao atualizar dashboard: ${response.statusText}`;
 				return;
 			}
 
 			const dashboardData = await response.json();
+			if (periodFilter !== currentPeriodFilter) return;
 			dashboard = enrichDashboard(dashboardData);
+			totalMovimentacoes = dashboardData.total_movimentacoes;
 			dashboardError = null;
 			lastDashboardUpdate = new Date();
 		} catch (error) {
@@ -115,72 +145,31 @@
 		}
 	};
 
-	/** Retorna a data local de ontem sem preservar hora/minuto atuais. */
-	const getYesterday = () => {
-		const now = new Date();
-		return new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
-	};
-
-	/** Verifica se uma data está dentro dos últimos N dias. */
-	const isInLastDays = (date: Date, days: number) => {
-		const now = new Date();
-		const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (days - 1));
-		return date >= start && date <= now;
-	};
-
-	let movimentacoesNoPeriodo = $derived(
-		dashboard?.ultimas_movimentacoes?.filter((item) => {
-			const movDate = dateFromTimestamp(item?.date_timestamp);
-			if (dashboardFilter === 'Todos') return true;
-			if (!movDate) return false;
-
-			if (dashboardFilter === 'Hoje') {
-				return isSameDay(movDate, new Date());
-			}
-
-			if (dashboardFilter === 'Ontem') {
-				return isSameDay(movDate, getYesterday());
-			}
-
-			if (dashboardFilter === 'Ultimos 7 dias') {
-				return isInLastDays(movDate, 7);
-			}
-
-			if (dashboardFilter === 'Ultimos Mês') {
-				return isInLastDays(movDate, 30);
-			}
-
-			if (dashboardFilter === 'Data selecionada') {
-				if (!selectedDate) return true;
-				return isSameDay(movDate, selectedDate);
-			}
-
-			return true;
-		}) || []
-	);
+	// O backend já devolve só as movimentações mais recentes do período filtrado.
+	let movimentacoesNoPeriodo = $derived(dashboard?.ultimas_movimentacoes || []);
 
 	let movimentacoesCardTitle = $derived(
 		dashboardFilter === 'Hoje'
-			? movimentacoesNoPeriodo.length === 1
+			? totalMovimentacoes === 1
 				? 'Movimentação hoje'
 				: 'Movimentações hoje'
 			: dashboardFilter === 'Ontem'
-				? movimentacoesNoPeriodo.length === 1
+				? totalMovimentacoes === 1
 					? 'Movimentação ontem'
 					: 'Movimentações ontem'
 				: dashboardFilter === 'Ultimos 7 dias'
-					? movimentacoesNoPeriodo.length === 1
+					? totalMovimentacoes === 1
 						? 'Movimentação (7 dias)'
 						: 'Movimentações (7 dias)'
 					: dashboardFilter === 'Ultimos Mês'
-						? movimentacoesNoPeriodo.length === 1
+						? totalMovimentacoes === 1
 							? 'Movimentação (mês)'
 							: 'Movimentações (mês)'
 						: dashboardFilter === 'Data selecionada'
-							? movimentacoesNoPeriodo.length === 1
+							? totalMovimentacoes === 1
 								? 'Movimentação na data'
 								: 'Movimentações na data'
-							: movimentacoesNoPeriodo.length === 1
+							: totalMovimentacoes === 1
 								? 'Movimentação total'
 								: 'Movimentações totais'
 	);
@@ -205,6 +194,13 @@
 		} else if (dashboardFilter === 'Data selecionada') {
 			dashboardFilter = 'Todos';
 		}
+	});
+
+	// Recarrega total e lista assim que o período muda, sem esperar o próximo polling.
+	$effect(() => {
+		dashboardFilter;
+		selectedDate;
+		untrack(refreshDashboard);
 	});
 
 	let filteredMovimentacoes = $derived(
@@ -485,7 +481,7 @@
 		</div>
 
 		<div
-			class="mt-[var(--size-6)] mb-[var(--size-8)] grid grid-cols-1 gap-[var(--size-3)] md:grid-cols-4"
+			class="mt-[var(--size-6)] mb-[var(--size-8)] grid grid-cols-1 gap-[var(--size-3)] md:grid-cols-3 xl:grid-cols-5"
 		>
 			<InfoCard
 				data-variant="Up"
@@ -509,8 +505,18 @@
 				data-variant="Up"
 				title={movimentacoesCardTitle}
 				description={movimentacoesCardDescription}
-				value={movimentacoesNoPeriodo.length}
+				value={totalMovimentacoes ?? '—'}
 			/>
+			{#if data.previsaoResumo?.execucao}
+				<a href="/previsao" class="block rounded-xl hover:ring-2 hover:ring-orange-300">
+					<InfoCard
+						class="h-full"
+						title="Reposição sugerida"
+						description={`Nº de produtos abaixo do ponto de reposição · semana ${formatSemanaPrevista(data.previsaoResumo.execucao)}`}
+						value={`${formatUnidades(data.previsaoResumo.produtos_repor)} produtos`}
+					/>
+				</a>
+			{/if}
 		</div>
 
 		<div class="mb-4 flex items-center justify-between">
@@ -539,6 +545,7 @@
 				<TableHeadCell>Câmara</TableHeadCell>
 				<TableHeadCell>Movimentação</TableHeadCell>
 				<TableHeadCell>Data/Hora</TableHeadCell>
+				<TableHeadCell>Previsão (semana)</TableHeadCell>
 			</TableHead>
 			<TableBody>
 				{#each filteredMovimentacoes as movimentacao}
@@ -547,10 +554,11 @@
 						<TableBodyCell>{movimentacao.camara}</TableBodyCell>
 						<TableBodyCell>{movimentacao.movimentacao}</TableBodyCell>
 						<TableBodyCell>{movimentacao.data}</TableBodyCell>
+						<TableBodyCell><PrevisaoCell previsao={movimentacao.previsao} /></TableBodyCell>
 					</TableBodyRow>
 				{:else}
 					<TableBodyRow>
-						<TableBodyCell colspan={4} class="text-center py-4 text-gray-500">
+						<TableBodyCell colspan={5} class="text-center py-4 text-gray-500">
 							Nenhuma movimentação encontrada para "{searchTerm}".
 						</TableBodyCell>
 					</TableBodyRow>

@@ -22,9 +22,21 @@
 	const pageDescription = $derived.by(() => $page.data.pageDescription || '');
 	const pageBackHref = $derived.by(() => $page.data.pageBackHref || '');
 	const pageBackLabel = $derived.by(() => $page.data.pageBackLabel || 'Voltar');
+	const PREVISAO_REFRESH_MS = 60_000;
+	const PREVISAO_VALIDADE_DIAS = 7;
+
 	let lotesSemProduto = $state([]);
+	let previsaoResumo = $state(null);
 	let notificationError = $state('');
-	const notificationCount = $derived(lotesSemProduto.length);
+	const produtosARepor = $derived(previsaoResumo?.produtos_repor ?? 0);
+	const previsaoDesatualizada = $derived(
+		previsaoResumo?.execucao != null &&
+			Date.now() - new Date(previsaoResumo.execucao.gerado_em).getTime() >
+				PREVISAO_VALIDADE_DIAS * 24 * 60 * 60 * 1000
+	);
+	const notificationCount = $derived(
+		lotesSemProduto.length + (produtosARepor > 0 ? 1 : 0) + (previsaoDesatualizada ? 1 : 0)
+	);
 	const displayName = $derived.by(() => {
 		const user = data.currentUser;
 		if (user?.nome_completo) return user.nome_completo;
@@ -51,15 +63,48 @@
 		}
 	}
 
+	/** Atualiza o resumo da previsão, que muda no máximo uma vez por semana. */
+	async function refreshPrevisaoResumo() {
+		if ($page.url.pathname.startsWith('/login') || $page.url.pathname.startsWith('/registro')) {
+			previsaoResumo = null;
+			return;
+		}
+		try {
+			const response = await fetch(apiPath('/previsoes/resumo'));
+			if (response.ok) previsaoResumo = await response.json();
+		} catch {
+			// Mantém o último resumo; a falha de conexão já aparece nas notificações de lotes.
+		}
+	}
+
 	onMount(() => {
 		refreshNotifications();
+		refreshPrevisaoResumo();
 		const interval = setInterval(refreshNotifications, 3000);
+		const previsaoInterval = setInterval(refreshPrevisaoResumo, PREVISAO_REFRESH_MS);
 
-		return () => clearInterval(interval);
+		return () => {
+			clearInterval(interval);
+			clearInterval(previsaoInterval);
+		};
 	});
 </script>
 
 <svelte:head><link rel="icon" href={favicon} /></svelte:head>
+
+{#snippet avisoPrevisao(titulo, mensagem)}
+	<DropdownItem href="/previsao" class="flex space-x-4 rtl:space-x-reverse">
+		<div
+			class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-red-100 text-sm font-semibold text-red-700"
+		>
+			!
+		</div>
+		<div class="w-full ps-3">
+			<div class="mb-1 text-sm font-semibold text-gray-900 dark:text-white">{titulo}</div>
+			<div class="text-xs text-primary-600 dark:text-primary-500">{mensagem}</div>
+		</div>
+	</DropdownItem>
+{/snippet}
 
 {#if $page.url.pathname.startsWith('/login') || $page.url.pathname.startsWith('/registro')}
 	<main class="min-h-screen bg-page">
@@ -117,6 +162,18 @@
 					>
 						<div class="py-2 text-center font-bold">Notificações</div>
 						<DropdownGroup>
+							{#if produtosARepor > 0}
+								{@render avisoPrevisao(
+									'Reposição sugerida',
+									`${produtosARepor.toLocaleString('pt-BR')} produtos abaixo do ponto de reposição.`
+								)}
+							{/if}
+							{#if previsaoDesatualizada}
+								{@render avisoPrevisao(
+									'Previsão desatualizada',
+									`A última previsão foi gerada há mais de ${PREVISAO_VALIDADE_DIAS} dias.`
+								)}
+							{/if}
 							{#if lotesSemProduto.length > 0}
 								{#each lotesSemProduto as lote}
 									<DropdownItem href="/produtos" class="flex space-x-4 rtl:space-x-reverse">
@@ -139,7 +196,7 @@
 								{/each}
 							{:else if notificationError}
 								<div class="px-4 py-3 text-sm text-red-600">{notificationError}</div>
-							{:else}
+							{:else if notificationCount === 0}
 								<div class="px-4 py-3 text-sm text-gray-500 dark:text-gray-400">
 									Nenhuma notificação no momento.
 								</div>

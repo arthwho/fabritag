@@ -3,6 +3,64 @@ import { backendUrl } from '$lib/server/backend-api';
 
 const PRODUTOS_API_URL = backendUrl('/api/produtos');
 const LOTES_API_URL = backendUrl('/api/lotes');
+const ITENS_POR_PAGINA = 50;
+
+/**
+ * Lê a página (1 em diante) e a busca de uma aba na URL, como `${prefixo}Pagina`
+ * e `${prefixo}Busca`.
+ *
+ * @param {URL} url - URL da requisição.
+ * @param {'produtos'|'lotes'} prefixo - Aba da página.
+ * @returns {{pagina: number, busca: string}} Página e busca normalizadas.
+ */
+function readPageQuery(url, prefixo) {
+	const pagina = Number.parseInt(url.searchParams.get(`${prefixo}Pagina`) ?? '1', 10);
+	return {
+		pagina: Number.isFinite(pagina) && pagina > 0 ? pagina : 1,
+		busca: toStringValue(url.searchParams.get(`${prefixo}Busca`))
+	};
+}
+
+/**
+ * Monta a query string de paginação aceita pela API Flask.
+ *
+ * @param {{pagina: number, busca: string}} query - Página e busca da aba.
+ * @returns {URLSearchParams} limit, offset e busca opcional.
+ */
+function toApiPageParams({ pagina, busca }) {
+	const params = new URLSearchParams({
+		limit: String(ITENS_POR_PAGINA),
+		offset: String((pagina - 1) * ITENS_POR_PAGINA)
+	});
+	if (busca) params.set('busca', busca);
+	return params;
+}
+
+/**
+ * Dados vazios da página, usados quando a API falha.
+ *
+ * @param {object} paginacao - Página e busca atuais das duas abas.
+ * @param {string} error - Mensagem exibida ao usuário.
+ * @returns {object} Dados da página sem registros.
+ */
+function emptyPageData(paginacao, error) {
+	return {
+		pageTitle: 'Produtos',
+		pageDescription: 'Visão geral dos produtos e lotes cadastrados.',
+		produtos: [],
+		produtosTotal: 0,
+		produtosTotalGeral: 0,
+		produtoOptions: [],
+		lotes: [],
+		lotesTotal: 0,
+		lotesTotalGeral: 0,
+		...paginacao,
+		lotesSemProduto: [],
+		clientes: [],
+		camaras: [],
+		error
+	};
+}
 
 /**
  * Converte valores de formulário em string aparada.
@@ -95,59 +153,69 @@ async function getApiError(response, fallbackError) {
 }
 
 /**
- * Carrega produtos, lotes, clientes e câmaras para a página de produtos.
+ * Carrega uma página de produtos, uma página de lotes, as opções de produto do
+ * modal de lotes, clientes e câmaras.
  *
  * @param {object} input - Contexto da rota.
  * @param {typeof fetch} input.fetch - Fetch server-side do SvelteKit.
+ * @param {URL} input.url - URL com produtosPagina/produtosBusca e lotesPagina/lotesBusca opcionais.
  * @returns {Promise<object>} Dados agregados para renderização.
  * @type {import('./$types').PageServerLoad}
  */
-export async function load({ fetch }) {
-	try {
-		const [produtosRes, batchesRes, clientesRes, camarasRes] = await Promise.all([
-			fetch(backendUrl('/api/produtos')),
-			fetch(backendUrl('/api/batches')),
-			fetch(backendUrl('/api/clientes')),
-			fetch(backendUrl('/api/camaras'))
-		]);
+export async function load({ fetch, url }) {
+	const produtosQuery = readPageQuery(url, 'produtos');
+	const lotesQuery = readPageQuery(url, 'lotes');
+	const paginacao = {
+		produtosPagina: produtosQuery.pagina,
+		produtosBusca: produtosQuery.busca,
+		lotesPagina: lotesQuery.pagina,
+		lotesBusca: lotesQuery.busca,
+		itensPorPagina: ITENS_POR_PAGINA
+	};
 
-		if (!produtosRes.ok || !batchesRes.ok || !clientesRes.ok || !camarasRes.ok) {
-			const produtosText = !produtosRes.ok ? await produtosRes.text() : '';
-			const batchesText = !batchesRes.ok ? await batchesRes.text() : '';
-			const clientesText = !clientesRes.ok ? await clientesRes.text() : '';
-			const camarasText = !camarasRes.ok ? await camarasRes.text() : '';
-			console.error('Failed to fetch produtos page data:', {
-				produtosStatus: produtosRes.status,
-				produtosText,
-				batchesStatus: batchesRes.status,
-				batchesText,
-				clientesStatus: clientesRes.status,
-				clientesText,
-				camarasStatus: camarasRes.status,
-				camarasText
-			});
-			return {
-				pageTitle: 'Produtos',
-				pageDescription: 'Visão geral dos produtos e lotes cadastrados.',
-				produtos: [],
-				lotes: [],
-				lotesSemProduto: [],
-				clientes: [],
-				camaras: [],
-				error: 'Falha ao carregar os dados de produtos e lotes.'
-			};
+	try {
+		const requests = {
+			produtos: `${PRODUTOS_API_URL}?${toApiPageParams(produtosQuery)}`,
+			lotes: `${LOTES_API_URL}?${toApiPageParams(lotesQuery)}`,
+			produtoOptions: backendUrl('/api/produto-tipos'),
+			clientes: backendUrl('/api/clientes'),
+			camaras: backendUrl('/api/camaras')
+		};
+		const names = Object.keys(requests);
+		const responses = await Promise.all(Object.values(requests).map((target) => fetch(target)));
+
+		const failed = responses
+			.map((response, index) => ({ name: names[index], response }))
+			.filter(({ response }) => !response.ok);
+		if (failed.length > 0) {
+			console.error(
+				'Failed to fetch produtos page data:',
+				await Promise.all(
+					failed.map(async ({ name, response }) => ({
+						name,
+						status: response.status,
+						text: await response.text()
+					}))
+				)
+			);
+			return emptyPageData(paginacao, 'Falha ao carregar os dados de produtos e lotes.');
 		}
 
-		const produtosData = await produtosRes.json();
-		const batchesData = await batchesRes.json();
-		const clientesData = await clientesRes.json();
-		const camarasData = await camarasRes.json();
+		const [produtosData, lotesData, produtoOptions, clientesData, camarasData] = await Promise.all(
+			responses.map((response) => response.json())
+		);
 
 		return {
 			pageTitle: 'Produtos',
 			pageDescription: 'Visão geral dos produtos e lotes cadastrados.',
 			produtos: produtosData.produtos || [],
-			lotes: batchesData || [],
+			produtosTotal: produtosData.total ?? 0,
+			produtosTotalGeral: produtosData.total_geral ?? 0,
+			produtoOptions: produtoOptions || [],
+			lotes: lotesData.lotes || [],
+			lotesTotal: lotesData.total ?? 0,
+			lotesTotalGeral: lotesData.total_geral ?? 0,
+			...paginacao,
 			lotesSemProduto: produtosData.lotes_sem_produto || [],
 			clientes: clientesData || [],
 			camaras: camarasData || [],
@@ -155,16 +223,10 @@ export async function load({ fetch }) {
 		};
 	} catch (error) {
 		console.error('Error fetching produtos page data:', error);
-		return {
-			pageTitle: 'Produtos',
-			pageDescription: 'Visão geral dos produtos e lotes cadastrados.',
-			produtos: [],
-			lotes: [],
-			lotesSemProduto: [],
-			clientes: [],
-			camaras: [],
-			error: 'Não foi possível conectar ao backend. Verifique se o servidor está rodando.'
-		};
+		return emptyPageData(
+			paginacao,
+			'Não foi possível conectar ao backend. Verifique se o servidor está rodando.'
+		);
 	}
 }
 

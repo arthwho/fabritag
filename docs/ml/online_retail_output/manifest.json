@@ -1,0 +1,153 @@
+{
+  "dataset": "Online Retail II",
+  "source_file": "online_retail_II.xlsx",
+  "source_sha256": "bcbe73b35f5b7babf197fb0cb983a11f5d9ff929078d4aa53d171b1f2df2e980",
+  "source_sheets": [
+    "Year 2009-2010",
+    "Year 2010-2011"
+  ],
+  "source_period": {
+    "start": "2009-12-01T07:45:00",
+    "end": "2011-12-09T12:50:00"
+  },
+  "parameters": {
+    "receipt_lead_time_days": 7,
+    "random_seed": 42,
+    "rows_per_sheet": null,
+    "aggregation": "daily_by_sku_and_event_kind"
+  },
+  "forecast_target_filter": {
+    "tipo_movimentacao": "Saída",
+    "origem_evento": "online_retail_sale"
+  },
+  "cleaning_report": {
+    "linhas_brutas": 1067371,
+    "duplicatas_exatas_removidas": 34335,
+    "linhas_sem_campos_obrigatorios": 4275,
+    "linhas_quantidade_zero": 0,
+    "linhas_administrativas": 5767,
+    "linhas_limpas": 1022994,
+    "linhas_venda": 1004319,
+    "linhas_devolucao": 18675,
+    "unidades_venda": 11257445,
+    "unidades_devolucao": 781473,
+    "skus_limpas": 4756
+  },
+  "row_counts": {
+    "produto_tipo": 4756,
+    "lote_taggeado": 547478,
+    "lote_produto_assoc": 547478,
+    "movimentacao_lote": 1077759,
+    "movimentacao_lote_produto": 1077759,
+    "demanda_diaria_sku": 536052
+  },
+  "inventory_simulation": {
+    "minimum_occupancy": 8,
+    "maximum_occupancy": 976167,
+    "final_occupancy": 781473,
+    "camera_capacity": 1074000
+  },
+  "reference_entities": {
+    "cliente": {
+      "id": "2c5570c8-c273-528a-b013-a958fd05b87f",
+      "cpf_cnpj": "ML-ONLINE-RETAIL-II",
+      "nome_razao_social": "Dataset Online Retail II"
+    },
+    "predio": {
+      "id": "016f888d-1457-5b23-8d6e-f254509b40b0",
+      "nome": "Armazém Artificial Online Retail II",
+      "endereco": "Localização sintética para pesquisa"
+    },
+    "camara": {
+      "id": "601c3751-745f-5470-bbe6-7f4329348998",
+      "nome": "Câmara Online Retail II",
+      "capacidade_vagas": 1074000
+    }
+  },
+  "column_mapping": [
+    {
+      "origem": "Invoice",
+      "destino": "MOVIMENTACAO_LOTE.epc_tag (indireto)",
+      "transformacao": "Compõe a chave determinística do lote diário",
+      "motivo": "Rastreabilidade sem criar tabela de vendas"
+    },
+    {
+      "origem": "StockCode",
+      "destino": "PRODUTO_TIPO.sku",
+      "transformacao": "Trim, caixa alta e UUID v5 determinístico",
+      "motivo": "Identificador natural do produto"
+    },
+    {
+      "origem": "Description",
+      "destino": "PRODUTO_TIPO.nome e snapshot",
+      "transformacao": "Descrição modal por SKU, espaços normalizados",
+      "motivo": "Nome estável e histórico legível"
+    },
+    {
+      "origem": "Quantity",
+      "destino": "quantidade_*_snapshot / quantidade_atual",
+      "transformacao": "Valor absoluto; sinal define saída ou devolução",
+      "motivo": "Quantidade física deve ser positiva"
+    },
+    {
+      "origem": "InvoiceDate",
+      "destino": "MOVIMENTACAO_LOTE.data_hora",
+      "transformacao": "Venda mantém o último horário diário; recebimento sintético é antecipado",
+      "motivo": "Preserva ordem temporal"
+    },
+    {
+      "origem": "Price",
+      "destino": "Sem equivalente",
+      "transformacao": "Somente EDA; não exportado para tabelas operacionais",
+      "motivo": "Fabritag não é sistema de vendas"
+    },
+    {
+      "origem": "Customer ID",
+      "destino": "Sem equivalente",
+      "transformacao": "Mantido apenas na análise",
+      "motivo": "É comprador final, não CLIENTE/tenant"
+    },
+    {
+      "origem": "Country",
+      "destino": "Sem equivalente",
+      "transformacao": "Mantido apenas na análise",
+      "motivo": "Destino comercial não é localização física"
+    },
+    {
+      "origem": "Derivado",
+      "destino": "MOVIMENTACAO_LOTE.tipo_movimentacao",
+      "transformacao": "Venda → Saída; devolução/recebimento → Entrada",
+      "motivo": "Contrato atual do Fabritag"
+    },
+    {
+      "origem": "Derivado",
+      "destino": "MOVIMENTACAO_LOTE.origem_evento",
+      "transformacao": "online_retail_sale, online_retail_return ou online_retail_synthetic",
+      "motivo": "Permite filtrar demanda real"
+    },
+    {
+      "origem": "Derivado",
+      "destino": "PRODUTO_TIPO.id e movimentos.id",
+      "transformacao": "UUID v5",
+      "motivo": "Carga idempotente"
+    },
+    {
+      "origem": "Sintético",
+      "destino": "CLIENTE/PREDIO/CAMARA",
+      "transformacao": "Entidades fixas no manifesto",
+      "motivo": "FKs exigidas pelo schema atual"
+    },
+    {
+      "origem": "Sintético",
+      "destino": "ocupacao_* / capacidade_*",
+      "transformacao": "Soma cumulativa e pico + 10%",
+      "motivo": "Histórico coerente sem alterar schema"
+    },
+    {
+      "origem": "Sintético",
+      "destino": "LOTE_TAGGEADO.data_entrada/data_saida/status",
+      "transformacao": "Derivado do par entrada/saída",
+      "motivo": "Representa estado final do lote"
+    }
+  ]
+}
